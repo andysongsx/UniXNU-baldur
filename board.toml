@@ -379,11 +379,11 @@ archives = [
 extra_args = ["--page-size=16384"]
 
 [os_overrides."macos-27.3-26C5035r".userdata]
-target_partition = "userdata"
-first_lba = 5661480
-last_lba = 123346687
+target_partition = "unixnu"
+first_lba = 52847400
+last_lba = 123871226
 lba_bytes = 4096
-data_gib = 128
+data_gib = 256
 
 [os_overrides."macos-27.3-26C5035r".payload]
 size_mib = 256
@@ -404,7 +404,7 @@ kernel_args = [
   "baldur-usb-cdc=1",
   "native-source-storage=1",
   "native-ufs-root=1",
-  "baldur-root-partition=userdata",
+  "baldur-root-partition=unixnu",
   "data-persist=2",
   "apfs-boot-shim=1",
   "aks=1",
