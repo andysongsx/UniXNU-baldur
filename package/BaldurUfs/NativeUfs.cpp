@@ -1667,6 +1667,7 @@ static uint32_t be32w (const uint8_t *at)
 
 #include "RootLayout.h"
 #include "RootWindowRead.h"
+#include "BaldurRootVolname.h"
 #include "VerifiedTableCache.h"
 #include "RootPublication.h"
 
@@ -2471,6 +2472,7 @@ class NativeUfsBlock : public IOBlockStorageDevice {
   vm_offset_t verifiedStorage = 0;
   vm_size_t verifiedStorageBytes = 0;
   bool verifiedReady = false;          // the signed header (and its whole table) authenticated
+  const baldur_volname::Pin *volnamePin = nullptr;
   // Cached table mode (verified.hashes is null): page hashes and the cache index of a header-only policy.
   VrootTable table = {};
   vm_offset_t tableHashStorage = 0, tableIndexStorage = 0;
@@ -2608,7 +2610,22 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   // Reads are served only after each 4096-byte integrity block verifies against the owner-signed
   // policy; without a matching policy the device is never published.
-  return configureVerification ();
+  if (!configureVerification ()) {
+    return false;
+  }
+  uint32_t rootVolnameArg = 0;
+  if (PE_parse_boot_argn ("root-volname", &rootVolnameArg, sizeof (rootVolnameArg)) &&
+      rootVolnameArg == 1u && !strcmp (label, baldur_volname::kWindow)) {
+    for (const baldur_volname::Pin &pin : baldur_volname::kPins) {
+      if (pin.block < bytes / baldur_volname::kBlockBytes) {
+        volnamePin = &pin;
+        printf ("BALDUR UFS: root-volname=1 armed on %s block=%llu -> \"%s\"\n",
+                label, static_cast<unsigned long long> (pin.block), baldur_volname::kName);
+        break;
+      }
+    }
+  }
+  return true;
 #else
   return true;
 #endif
@@ -3039,6 +3056,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
     const vr_view *view;
     const VrootTable *table;   // cached table mode when view->hashes is null
+    const baldur_volname::Pin *volnamePin;
 #endif
     void lock () {}     // the request's own bounce buffer holds its snapshot
     void unlock () {}
@@ -3066,6 +3084,13 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
         return kIOReturnNotPrivileged;
       }
       __atomic_fetch_add (&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
+      if (volnamePin && index == volnamePin->block && length == baldur_volname::kBlockBytes) {
+        auto shaFn = [] (const void *p, size_t n, uint8_t out[32]) -> bool {
+          return vr_xnu_crypto.sha256 (p, n, out) != 0;
+        };
+        (void)baldur_volname::apply (const_cast<uint8_t *> (static_cast<const uint8_t *> (data)),
+                                     *volnamePin, shaFn);
+      }
 #if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
       boot_progress_poll ();
 #else
@@ -3083,7 +3108,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
     }
   } operations = { buffer
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
-    , &verified, &table
+    , &verified, &table, volnamePin
 #endif
   };
   const uint64_t entered = mach_absolute_time ();
