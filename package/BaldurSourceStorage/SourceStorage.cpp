@@ -14,6 +14,8 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void source_storage_base_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void source_storage_ufs_init(void) __asm__("__GLOBAL__sub_I_NativeUfs.cpp");
 extern "C" void source_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
+extern "C" void source_storage_sdhci_init(void) __asm__("__GLOBAL__sub_I_BaldurSdhci.cpp");
+extern "C" void baldur_sdhci_spawn_async(IOService *provider);
 extern "C" IOService *native_ufs_source_create(void);
 extern "C" bool native_source_root_policies_load(void);
 extern "C" volatile uint32_t native_ufs_root_step;
@@ -101,6 +103,9 @@ extern "C" void native_source_storage_start(void)
     BALDUR_SS_STEP("class-reg-ram-begin");
     source_storage_ram_init();
     BALDUR_SS_STEP("class-reg-ram-done");
+    BALDUR_SS_STEP("class-reg-sdhci-begin");
+    source_storage_sdhci_init();
+    BALDUR_SS_STEP("class-reg-sdhci-done");
     BALDUR_SS_STEP("postmodload-begin");
     status = OSMetaClass::postModLoad(handle);
     if (status != kOSReturnSuccess)
@@ -161,6 +166,7 @@ extern "C" void native_source_storage_start(void)
         BALDUR_SS_STEP("ramdisk-start-done");
     }
 
+    baldur_sdhci_spawn_async(provider);
     provider->release();
     BALDUR_SS_STEP("started");
 }

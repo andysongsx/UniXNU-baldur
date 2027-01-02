@@ -40,12 +40,16 @@ ARCHIVE_NAME = "libBaldurSourceStorage.a"
 
 
 def boot_update_flags(output: Path) -> list[str]:
-    """Bind NativeUfs to the owner's LUN4 disk and boot_b unique GUIDs."""
+    """Enable TB323FU LUN4 active boot_a updates when BALDUR_BOOT_ALLOW_A=1."""
     header = output / "BaldurBootGpt.h"
+    if os.environ.get("BALDUR_BOOT_ALLOW_A", "1") == "1":
+        header.unlink(missing_ok=True)
+        print("boot_a update enabled (LUN4 active slot _a, strict GPT+image guards)")
+        return ["-DBALDUR_BOOT_GPT_BOUND=1"]
     source = os.environ.get("BALDUR_BOOT_GPT")
     if not source:
         header.unlink(missing_ok=True)
-        print("boot_b update disabled (BALDUR_BOOT_GPT unset)")
+        print("boot_a update disabled (BALDUR_BOOT_ALLOW_A unset)")
         return []
 
     with Path(source).expanduser().open("rb") as stream:
@@ -207,6 +211,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     sources = [
         base_cpp,
         ufs_dir / "NativeUfs.cpp",
+        ufs_dir / "BaldurSdhci.cpp",
         ram_block / "NativeRamBlock.cpp",
         ss_dir / "SourceStorage.cpp",
         ss_dir / "SourceRootPolicies.cpp",
@@ -216,7 +221,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         verified_root / "adapters/xnu_crypto.c",
         anchor,
     ]
-    deferred_set = {base_cpp, ufs_dir / "NativeUfs.cpp", ram_block / "NativeRamBlock.cpp"}
+    deferred_set = {base_cpp, ufs_dir / "NativeUfs.cpp", ufs_dir / "BaldurSdhci.cpp", ram_block / "NativeRamBlock.cpp"}
     objects: list[Path] = []
 
     for path in sources:

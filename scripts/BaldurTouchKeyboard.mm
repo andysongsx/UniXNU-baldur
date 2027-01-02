@@ -316,16 +316,19 @@ static int modifierIndex(int usage)
     return -1;
 }
 
-static NSRect keyRect(NSRect bounds, int row, int col)
+static NSRect keyRectEx(NSRect bounds, int row, int col, BOOL showFnRow)
 {
     CGFloat x = 0;
     for (int i = 0; i < col; ++i) x += kQuarter[row][i];
     if (row == 5 && col >= 10) x -= 4;
+    const int totalRows  = showFnRow ? 6 : 5;
+    const int visualRow  = showFnRow ? row : (row - 1);
+    if (visualRow < 0) return NSZeroRect;
     const CGFloat width  = NSWidth(bounds) - 20;
     const CGFloat height = NSHeight(bounds) - 64;
     const CGFloat unitX  = width / 60.0;
-    const CGFloat unitY  = height / 6.0;
-    CGFloat top = 46 + row * unitY;
+    const CGFloat unitY  = height / (CGFloat)totalRows;
+    CGFloat top = 50 + visualRow * unitY;
     CGFloat h   = unitY;
     if (row == 5 && col >= 8) {
         h = unitY * 0.5;
@@ -334,8 +337,29 @@ static NSRect keyRect(NSRect bounds, int row, int col)
     return NSMakeRect(10 + x * unitX, top, kQuarter[row][col] * unitX, h);
 }
 
-static NSRect presetRect(int index) { return NSMakeRect(12 + index * 50, 8, 46, 30); }
-static NSRect dismissRect(NSRect bounds) { return NSMakeRect(NSWidth(bounds) - 82, 7, 70, 32); }
+static NSRect keyRect(NSRect bounds, int row, int col)
+{
+    return keyRectEx(bounds, row, col, YES);
+}
+
+static NSRect presetRect(int index) { return NSMakeRect(10 + index * 38, 8, 34, 30); }
+static NSRect toolBtnRect(int index) { return NSMakeRect(170 + index * 58, 8, 52, 30); }
+static NSRect dismissRect(NSRect bounds) { return NSMakeRect(NSWidth(bounds) - 82, 8, 72, 30); }
+
+static bool isDarkAppearance(NSView *view)
+{
+    NSAppearance *app = view ? view.effectiveAppearance : NSApp.effectiveAppearance;
+    NSAppearanceName best = [app bestMatchFromAppearancesWithNames:@[
+        NSAppearanceNameDarkAqua, NSAppearanceNameAqua
+    ]];
+    return [best isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+static bool isRepeatableUsage(int usage)
+{
+    return usage == 42 || usage == 0x4C || usage == 44 ||
+           usage == 79 || usage == 80 || usage == 81 || usage == 82;
+}
 
 static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat size, NSFontWeight weight = NSFontWeightMedium)
 {
@@ -348,7 +372,7 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
        withAttributes:style];
 }
 
-/* --- Non-Activating Floating Frosted-Glass Panel --- */
+/* --- Non-Activating Floating Panel --- */
 @interface KeyboardPanel : NSPanel
 @end
 @implementation KeyboardPanel
@@ -376,16 +400,19 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
 - (void)drawRect:(NSRect)dirty
 {
     (void)dirty;
+    const bool dark = isDarkAppearance(self);
     NSRect r = NSInsetRect(self.bounds, 1.5, 1.5);
     NSColor *bg = _pressed
-        ? [NSColor.controlAccentColor colorWithAlphaComponent:0.90]
-        : [NSColor.windowBackgroundColor colorWithAlphaComponent:0.78];
-    NSColor *fg = _pressed ? NSColor.whiteColor : NSColor.labelColor;
+        ? [NSColor.controlAccentColor colorWithAlphaComponent:0.95]
+        : (dark ? [NSColor colorWithSRGBRed:0.14 green:0.15 blue:0.18 alpha:0.94]
+                : [NSColor colorWithSRGBRed:0.95 green:0.96 blue:0.98 alpha:0.95]);
+    NSColor *fg = _pressed ? NSColor.whiteColor : (dark ? NSColor.whiteColor : NSColor.blackColor);
+    NSColor *bd = dark ? [NSColor colorWithWhite:1.0 alpha:0.24] : [NSColor colorWithWhite:0.0 alpha:0.20];
     [bg setFill];
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:19 yRadius:19];
     [p fill];
-    [[NSColor.separatorColor colorWithAlphaComponent:0.55] setStroke];
-    p.lineWidth = 1.0;
+    [bd setStroke];
+    p.lineWidth = 1.2;
     [p stroke];
     drawCentered(@"⌨ 键盘", r, fg, 14, NSFontWeightSemibold);
 }
@@ -431,21 +458,29 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
 }
 @end
 
-/* --- 79-Key Mac ANSI Keyboard View --- */
+/* --- 79-Key Mac ANSI Keyboard View (High-Contrast Self-Drawn Deck, Zero NSVisualEffectView Blanking) --- */
 @interface KeyboardView : NSView {
     ModifierState _mods;
     int _highlightRow;
     int _highlightCol;
+    int _repeatRow;
+    int _repeatCol;
+    int _repeatUsage;
+    uint16_t _repeatMods;
+    NSTimer *_repeatDelayTimer;
+    NSTimer *_repeatFireTimer;
     NSUInteger _flashGen;
     NSRect _dragInitFrame;
     NSPoint _dragInitScreen;
-    NSInteger _dragMode; /* 0=none, 1=move, 2=resize */
+    NSInteger _dragMode; /* 0=none, 1=move */
     BOOL _capsVisual;
+    BOOL _showFnRow;
 }
 @property(nonatomic, copy) void (^presetHandler)(NSInteger);
 @property(nonatomic, copy) void (^dismissHandler)(void);
 @property(nonatomic, copy) void (^geometryHandler)(NSRect, BOOL);
 @property(nonatomic, copy) void (^keyHandler)(int row, int col, int usage, uint16_t mods);
+@property(nonatomic, copy) void (^quickActionHandler)(NSInteger action); /* 0=Esc, 1=CN/EN, 2=Copy, 3=Paste */
 - (void)clearState;
 - (void)activatePoint:(NSPoint)localPt;
 @end
@@ -457,6 +492,12 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
     if ((self = [super initWithFrame:frame])) {
         _highlightRow = -1;
         _highlightCol = -1;
+        _repeatRow = -1;
+        _repeatCol = -1;
+        _showFnRow = NO; /* 5 big comfortable rows by default; 1-tap F区 toggles 6-row mode */
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 18.0;
+        self.layer.masksToBounds = YES;
     }
     return self;
 }
@@ -466,8 +507,29 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
 - (BOOL)needsPanelToBecomeKey { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 
+- (void)setFrameSize:(NSSize)newSize
+{
+    [super setFrameSize:newSize];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)viewDidChangeEffectiveAppearance
+{
+    [super viewDidChangeEffectiveAppearance];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)stopRepeat
+{
+    if (_repeatDelayTimer) { [_repeatDelayTimer invalidate]; _repeatDelayTimer = nil; }
+    if (_repeatFireTimer)  { [_repeatFireTimer invalidate];  _repeatFireTimer  = nil; }
+    _repeatRow = -1;
+    _repeatCol = -1;
+}
+
 - (void)clearState
 {
+    [self stopRepeat];
     _mods.clear();
     _highlightRow = -1;
     _highlightCol = -1;
@@ -479,39 +541,78 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
 {
     (void)dirty;
     const NSRect b = self.bounds;
-    NSArray<NSString *> *presets = @[@"S", @"M", @"L", @"Full"];
-    NSColor *keyBg = [NSColor.controlBackgroundColor colorWithAlphaComponent:0.80];
-    NSColor *modBg = [NSColor.quaternaryLabelColor colorWithAlphaComponent:0.55];
-    NSColor *fg    = NSColor.labelColor;
+    const bool dark = isDarkAppearance(self);
 
-    /* Top chrome: size presets, drag grip, large 1-tap close button */
+    /* Solid high-contrast rounded deck (no NSVisualEffectView backdrop Z-fighting!) */
+    NSColor *deckBg = dark
+        ? [NSColor colorWithSRGBRed:0.11 green:0.12 blue:0.14 alpha:0.96]
+        : [NSColor colorWithSRGBRed:0.86 green:0.88 blue:0.91 alpha:0.97];
+    NSColor *deckBorder = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.18]
+        : [NSColor colorWithWhite:0.0 alpha:0.16];
+    NSColor *keyBg = dark
+        ? [NSColor colorWithSRGBRed:0.27 green:0.28 blue:0.32 alpha:0.99]
+        : [NSColor colorWithSRGBRed:1.00 green:1.00 blue:1.00 alpha:0.99];
+    NSColor *modBg = dark
+        ? [NSColor colorWithSRGBRed:0.18 green:0.19 blue:0.23 alpha:0.99]
+        : [NSColor colorWithSRGBRed:0.75 green:0.78 blue:0.83 alpha:0.99];
+    NSColor *keyBorder = dark
+        ? [NSColor colorWithWhite:1.0 alpha:0.12]
+        : [NSColor colorWithWhite:0.0 alpha:0.14];
+    NSColor *fg = dark ? NSColor.whiteColor : [NSColor colorWithWhite:0.08 alpha:1.0];
+
+    NSBezierPath *deckPath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5)
+                                                             xRadius:18 yRadius:18];
+    [deckBg setFill];
+    [deckPath fill];
+    [deckBorder setStroke];
+    deckPath.lineWidth = 1.0;
+    [deckPath stroke];
+
+    /* Top chrome: size presets, quick tablet actions (Esc, F区, 中/英, 复制, 粘贴), drag grip, close */
+    NSArray<NSString *> *presets = @[@"S", @"M", @"L", @"满"];
     for (int i = 0; i < 4; ++i) {
         NSRect p = presetRect(i);
-        [keyBg setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:p xRadius:8 yRadius:8] fill];
+        [modBg setFill];
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:p xRadius:8 yRadius:8];
+        [bp fill];
+        [keyBorder setStroke];
+        bp.lineWidth = 0.75;
+        [bp stroke];
         drawCentered(presets[i], p, fg, 12.5, NSFontWeightSemibold);
     }
 
-    NSRect grip = NSMakeRect(NSMidX(b) - 46, 19, 92, 5);
-    [NSColor.tertiaryLabelColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:grip xRadius:2.5 yRadius:2.5] fill];
+    NSArray<NSString *> *tools = @[@"Esc", @"F区", @"中/英", @"复制", @"粘贴"];
+    for (int i = 0; i < 5; ++i) {
+        NSRect tr = toolBtnRect(i);
+        if (NSMaxX(tr) > NSMinX(dismissRect(b)) - 12) break;
+        const bool activeBtn = (i == 1 && _showFnRow);
+        [(activeBtn ? NSColor.controlAccentColor : modBg) setFill];
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:tr xRadius:8 yRadius:8];
+        [bp fill];
+        [keyBorder setStroke];
+        bp.lineWidth = 0.75;
+        [bp stroke];
+        drawCentered(tools[i], tr, activeBtn ? NSColor.whiteColor : fg, 12.5, NSFontWeightSemibold);
+    }
 
     NSRect closeR = dismissRect(b);
-    [[NSColor.systemRedColor colorWithAlphaComponent:0.82] setFill];
+    [[NSColor.systemRedColor colorWithAlphaComponent:0.90] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:closeR xRadius:9 yRadius:9] fill];
     drawCentered(@"收起 ×", closeR, NSColor.whiteColor, 13, NSFontWeightSemibold);
 
-    [[NSColor.separatorColor colorWithAlphaComponent:0.45] setFill];
-    NSRectFillUsingOperation(NSMakeRect(12, 43, NSWidth(b) - 24, 1), NSCompositingOperationSourceOver);
+    [deckBorder setFill];
+    NSRectFillUsingOperation(NSMakeRect(10, 44, NSWidth(b) - 20, 1), NSCompositingOperationSourceOver);
 
     const bool shift = _mods.shiftActive();
     const bool fn    = _mods.fnActive();
+    const int startRow = _showFnRow ? 0 : 1;
 
-    for (int r = 0; r < 6; ++r) {
+    for (int r = startRow; r < 6; ++r) {
         for (int c = 0; c < kRowCount[r]; ++c) {
             const int usage = kHidCode[r][c];
             const int midx  = modifierIndex(usage);
-            NSRect cell = keyRect(b, r, c);
+            NSRect cell = keyRectEx(b, r, c, _showFnRow);
             NSRect k = NSInsetRect(cell, 2.5, 2.5);
             if (NSWidth(k) <= 0 || NSHeight(k) <= 0) continue;
 
@@ -533,8 +634,8 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
             [fill setFill];
             NSBezierPath *kp = [NSBezierPath bezierPathWithRoundedRect:k xRadius:9 yRadius:9];
             [kp fill];
-            [[NSColor.separatorColor colorWithAlphaComponent:0.25] setStroke];
-            kp.lineWidth = 0.75;
+            [keyBorder setStroke];
+            kp.lineWidth = 0.85;
             [kp stroke];
 
             const char *raw = (r == 0 && fn) ? kFnRow0Labels[c]
@@ -544,22 +645,33 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
             NSString *legend = [NSString stringWithUTF8String:raw];
             if (locked) legend = [legend stringByAppendingString:@"•"];
 
-            CGFloat fs = std::clamp<CGFloat>(NSHeight(k) * 0.36, 11, 21);
-            if (legend.length > 3) fs = std::min<CGFloat>(fs, 13.5);
-            drawCentered(legend, k, textColor, fs);
+            CGFloat fs = std::clamp<CGFloat>(NSHeight(k) * 0.36, 12, 22);
+            if (legend.length > 3) fs = std::min<CGFloat>(fs, 14.0);
+            drawCentered(legend, k, textColor, fs, NSFontWeightMedium);
         }
     }
+}
 
-    /* Bottom-right corner resize grip */
-    [NSColor.secondaryLabelColor setStroke];
-    for (int i = 0; i < 3; ++i) {
-        CGFloat d = 5 + 4 * i;
-        NSBezierPath *line = [NSBezierPath bezierPath];
-        [line moveToPoint:NSMakePoint(NSMaxX(b) - 7 - d, NSMaxY(b) - 7)];
-        [line lineToPoint:NSMakePoint(NSMaxX(b) - 7, NSMaxY(b) - 7 - d)];
-        line.lineWidth = 1.6;
-        [line stroke];
-    }
+- (void)startRepeatForRow:(int)r col:(int)c usage:(int)usage mods:(uint16_t)mods
+{
+    [self stopRepeat];
+    if (!isRepeatableUsage(usage)) return;
+    _repeatRow = r;
+    _repeatCol = c;
+    _repeatUsage = usage;
+    _repeatMods = mods;
+    __weak KeyboardView *weakSelf = self;
+    _repeatDelayTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        KeyboardView *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_repeatRow != r || strongSelf->_repeatCol != c) return;
+        strongSelf->_repeatFireTimer = [NSTimer scheduledTimerWithTimeInterval:0.065 repeats:YES block:^(NSTimer * _Nonnull t2) {
+            (void)t2;
+            KeyboardView *s2 = weakSelf;
+            if (!s2 || s2->_repeatRow != r || s2->_repeatCol != c) return;
+            if (s2.keyHandler) s2.keyHandler(r, c, s2->_repeatUsage, s2->_repeatMods);
+        }];
+    }];
 }
 
 - (void)activatePoint:(NSPoint)p
@@ -574,9 +686,24 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
         if (self.dismissHandler) self.dismissHandler();
         return;
     }
-    for (int r = 0; r < 6; ++r) {
+    for (int i = 0; i < 5; ++i) {
+        NSRect tr = toolBtnRect(i);
+        if (NSMaxX(tr) > NSMinX(dismissRect(self.bounds)) - 12) break;
+        if (NSPointInRect(p, tr)) {
+            if (i == 1) {
+                _showFnRow = !_showFnRow;
+                [self setNeedsDisplay:YES];
+            } else if (self.quickActionHandler) {
+                const NSInteger act = (i == 0) ? 0 : (i - 1); /* 0=Esc, 1=CN/EN, 2=Copy, 3=Paste */
+                self.quickActionHandler(act);
+            }
+            return;
+        }
+    }
+    const int startRow = _showFnRow ? 0 : 1;
+    for (int r = startRow; r < 6; ++r) {
         for (int c = 0; c < kRowCount[r]; ++c) {
-            if (!NSPointInRect(p, keyRect(self.bounds, r, c))) continue;
+            if (!NSPointInRect(p, keyRectEx(self.bounds, r, c, _showFnRow))) continue;
             const int usage = kHidCode[r][c];
             const int midx = modifierIndex(usage);
             if (midx >= 0) {
@@ -594,16 +721,9 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
             _mods.consume();
             _highlightRow = r;
             _highlightCol = c;
-            const NSUInteger ticket = ++_flashGen;
+            ++_flashGen;
             [self setNeedsDisplay:YES];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 85 * NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{
-                               if (self->_flashGen == ticket) {
-                                   self->_highlightRow = -1;
-                                   self->_highlightCol = -1;
-                                   [self setNeedsDisplay:YES];
-                               }
-                           });
+            [self startRepeatForRow:r col:c usage:usage mods:activeMods];
             return;
         }
     }
@@ -613,7 +733,6 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
 {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     _dragMode = 0;
-    /* Check Close & Presets FIRST so tapping Close NEVER accidentally enters drag mode! */
     if (NSPointInRect(p, NSInsetRect(dismissRect(self.bounds), -6, -6))) {
         if (self.dismissHandler) self.dismissHandler();
         return;
@@ -624,11 +743,13 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
             return;
         }
     }
-    if (p.x > NSWidth(self.bounds) - 34 && p.y > NSHeight(self.bounds) - 34) {
-        _dragMode = 2;
-        _dragInitFrame = self.window.frame;
-        _dragInitScreen = [self.window convertPointToScreen:event.locationInWindow];
-        return;
+    for (int i = 0; i < 5; ++i) {
+        NSRect tr = toolBtnRect(i);
+        if (NSMaxX(tr) > NSMinX(dismissRect(self.bounds)) - 12) break;
+        if (NSPointInRect(p, tr)) {
+            [self activatePoint:p];
+            return;
+        }
     }
     if (p.y < 44) {
         _dragMode = 1;
@@ -646,20 +767,26 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
     const CGFloat dx = cur.x - _dragInitScreen.x;
     const CGFloat dy = cur.y - _dragInitScreen.y;
     NSRect f = _dragInitFrame;
-    if (_dragMode == 1) {
-        f.origin.x += dx;
-        f.origin.y += dy;
-    } else {
-        f.size.width  += dx;
-        f.size.height -= dy;
-        f.origin.y    += dy;
-    }
+    f.origin.x += dx;
+    f.origin.y += dy;
     if (self.geometryHandler) self.geometryHandler(f, NO);
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
     (void)event;
+    [self stopRepeat];
+    if (_highlightRow >= 0) {
+        const NSUInteger ticket = ++_flashGen;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 70 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+                           if (self->_flashGen == ticket) {
+                               self->_highlightRow = -1;
+                               self->_highlightCol = -1;
+                               [self setNeedsDisplay:YES];
+                           }
+                       });
+    }
     if (_dragMode && self.geometryHandler) {
         self.geometryHandler(self.window.frame, YES);
     }
@@ -842,6 +969,7 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
     const bool locked = isScreenLockedOrLogin();
     [_pillPanel orderOut:nil];
     _panel.level = locked ? (CGShieldingWindowLevel() + 1) : (NSFloatingWindowLevel + 1);
+    [_view setNeedsDisplay:YES];
     [_panel orderFrontRegardless];
     if (locked) {
         _lockSpace.attachAndShow(_panel);
@@ -925,6 +1053,20 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
     const uint8_t u8 = (uint8_t)effectiveUsage;
     dispatch_async(_hidQueue, ^{
         (void)self->_vkb.tapKey(hidMods, u8, 15u);
+    });
+}
+
+- (void)handleQuickAction:(NSInteger)act
+{
+    uint8_t mods = 0;
+    uint8_t usage = 0;
+    if (act == 0) { mods = 0x00u; usage = 0x29u; }      /* Esc */
+    else if (act == 1) { mods = 0x01u; usage = 0x2Cu; } /* Ctrl+Space (CN/EN input source toggle) */
+    else if (act == 2) { mods = 0x08u; usage = 0x06u; } /* Cmd+C */
+    else if (act == 3) { mods = 0x08u; usage = 0x19u; } /* Cmd+V */
+    if (!usage) return;
+    dispatch_async(_hidQueue, ^{
+        (void)self->_vkb.tapKey(mods, usage, 18u);
     });
 }
 
@@ -1045,27 +1187,19 @@ static void drawCentered(NSString *text, NSRect rect, NSColor *color, CGFloat si
         NSWindowCollectionBehaviorFullScreenAuxiliary |
         NSWindowCollectionBehaviorIgnoresCycle;
 
-    NSVisualEffectView *glass = [[NSVisualEffectView alloc] initWithFrame:_panel.contentView.bounds];
-    glass.material = NSVisualEffectMaterialPopover;
-    glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    glass.state = NSVisualEffectStateActive;
-    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    glass.wantsLayer = YES;
-    glass.layer.cornerRadius = 22.0;
-    glass.layer.masksToBounds = YES;
-    _panel.contentView = glass;
-
-    _view = [[KeyboardView alloc] initWithFrame:glass.bounds];
+    /* Direct layer-backed KeyboardView as contentView (ZERO NSVisualEffectView backdrop blanking!) */
+    _view = [[KeyboardView alloc] initWithFrame:_panel.contentView.bounds];
     _view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [glass addSubview:_view];
+    _panel.contentView = _view;
 
     __weak KeyboardController *weakSelf = self;
-    _view.presetHandler   = ^(NSInteger idx) { [weakSelf preset:idx]; };
-    _view.dismissHandler  = ^{ [weakSelf hidePanel]; };
-    _view.geometryHandler = ^(NSRect r, BOOL save) { [weakSelf applyFrame:r save:save]; };
-    _view.keyHandler      = ^(int r, int c, int u, uint16_t m) {
+    _view.presetHandler      = ^(NSInteger idx) { [weakSelf preset:idx]; };
+    _view.dismissHandler     = ^{ [weakSelf hidePanel]; };
+    _view.geometryHandler    = ^(NSRect r, BOOL save) { [weakSelf applyFrame:r save:save]; };
+    _view.keyHandler         = ^(int r, int c, int u, uint16_t m) {
         [weakSelf handleKeyRow:r col:c usage:u mods:m];
     };
+    _view.quickActionHandler = ^(NSInteger act) { [weakSelf handleQuickAction:act]; };
 
     /* Floating summon pill ("⌨ 键盘") */
     _pillPanel = [[KeyboardPanel alloc]

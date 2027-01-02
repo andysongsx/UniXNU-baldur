@@ -1236,6 +1236,8 @@ extern "C" void native_ufs_set_spin (uint32_t us) { gSpinUs = us; }
 
 static void hostEnableInterrupt (void)
 {
+  uint32_t irqEn = 1;
+  if (PE_parse_boot_argn ("native-ufs-irq", &irqEn, sizeof (irqEn)) && irqEn == 0) return;
   if (gIrqMode || !&armcpu_spi_attach || !&armcpu_spi_mask) return;
   uint32_t mode = kUfsWaitSpin, spinUs = 0;
   if (PE_parse_boot_argn ("native-ufs-wait", &mode, sizeof (mode)) && mode <= kUfsWaitSleep) gWaitMode = mode;
@@ -1612,6 +1614,7 @@ static bool hostBringUp (const char **why)
 #endif
       gHost.ready = true;
       hostEnableInterrupt ();
+      printf ("NativeUfs: [D1] after hostEnableInterrupt irq=%u\n", (unsigned)gIrqMode);
 #if defined(NATIVE_UFS_SM8850) && NATIVE_UFS_SM8850
       {
         uint32_t ah8Arg = 1U;
@@ -2196,7 +2199,7 @@ static IOReturn commit ()
     restored = transfer (kFirst + i * kSectors, kSectors, session.original.piece[i], true);
   }
   restored = restored && compareMedia (session.original);
-  IOLog ("BALDUR-BOOT: boot_b update failed, original %s\n", restored ? "restored" : "NOT verified");
+  IOLog ("BALDUR-BOOT: boot_a update failed, original %s\n", restored ? "restored" : "NOT verified");
   return restored ? kIOReturnAborted : kIOReturnIOError;
 }
 
@@ -2256,6 +2259,11 @@ extern "C" IOReturn baldur_ufs_boot_update (const void *data, size_t length)
   baldurBoot::Request request;
   memcpy (&request, data, sizeof (request));
   return baldurBoot::handle (request);
+}
+#else
+extern "C" IOReturn baldur_ufs_boot_update (const void *, size_t)
+{
+  return kIOReturnUnsupported;
 }
 #endif
 
@@ -3615,6 +3623,7 @@ bool NativeUfs::startRoot (IOService *provider)
     return false;
   }
   native_ufs_root_step = 2;
+  printf ("NativeUfs: [D2] findRootLayout begin\n");
   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
   if (!layout || !findRootLayout (layout, &why, ufsRootPartition (), gRootLunLast)) {
     rootDiagnosticFailure (layout ? why : "root layout allocation failed");
@@ -3622,6 +3631,9 @@ bool NativeUfs::startRoot (IOService *provider)
     if (layout) IOFree (layout, sizeof (RootLayout));
     return false;
   }
+  printf ("NativeUfs: [D3] findRootLayout ok first=%llu last=%llu status=%u\n",
+          (unsigned long long)layout->userdataFirst, (unsigned long long)layout->userdataLast,
+          layout->manifestStatus);
   native_ufs_root_step = 3;
   if (layout->manifestStatus != 0) {
     rootDiagnosticFailure ("root manifest rejected");
@@ -3723,6 +3735,8 @@ bool NativeUfs::startRoot (IOService *provider)
     void discard (unsigned index) { discardPendingWindow (index); }
   } operations = { this, layout };
   UfsRootPublicationResult result = ufsPrepareRootWindows (operations, layout->windows);
+  printf ("BALDUR-TRACE: [S1] ufsPrepareRootWindows phase=%u\n", (unsigned)result.phase);
+  IODelay (40000);
   IOFree (layout, sizeof (RootLayout));
   if (result.phase != UfsRootPhase::Complete) {
     gPending = 0;

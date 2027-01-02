@@ -209,13 +209,16 @@ extern "C" void native_baldur_services_start(void)
     /* Pre-cache A840v2, NT36536 touch, and AW882xx ACF firmware blobs from
      * NGPUADD2 synchronously before launchd invokes native_gpu_addon_release()
      * and frees /chosen/memory-map/GpuAddon. */
+    printf("BALDUR-TRACE: [S2] services_start enter\n"); IODelay(40000);
     (void)baldur_addon_fw_precache_a840();
 
     /* 0. Bring up shared SM8850P platform IPC, power/SMMU/TLMM/I2C locks, and
      * Oryon dual-cluster SCMI CPUFreq before any peripheral driver starts. */
+    printf("BALDUR-TRACE: [S3] platform_ipc\n"); IODelay(40000);
     if (baldur_platform_ipc_start) {
         baldur_platform_ipc_start();
     }
+    printf("BALDUR-TRACE: [S4] after platform_ipc\n"); IODelay(40000);
 
     /* 1. Load IOCryptoAcceleratorFamily so IOAESAccelerator metaclass is live. */
     OSReturn aesLoad = OSKextLoadKextWithIdentifier("com.apple.iokit.IOCryptoAcceleratorFamily");
@@ -292,6 +295,7 @@ extern "C" void native_baldur_services_start(void)
 
     (void)startSoftGpu(resources, 1);
 
+    printf("BALDUR-TRACE: [S5] a840+eth+dpu\n"); IODelay(40000);
     if (native_baldur_a840_start) {
         native_baldur_a840_start();
     }
@@ -304,6 +308,7 @@ extern "C" void native_baldur_services_start(void)
         baldur_dpu_display_init();
     }
 
+    printf("BALDUR-TRACE: [S6] touch+wifi+bt+audio+usbdp\n"); IODelay(40000);
     if (baldur_touch_start) {
         baldur_touch_start();
     }
@@ -324,6 +329,7 @@ extern "C" void native_baldur_services_start(void)
         baldur_usb_dp_start();
     }
 
+    printf("BALDUR-TRACE: [S7] cam+video+cdsp+ane\n"); IODelay(40000);
     if (baldur_camera_start) {
         baldur_camera_start();
     }
@@ -337,6 +343,8 @@ extern "C" void native_baldur_services_start(void)
     }
 
     baldur_ane_start();
+
+    printf("BALDUR-TRACE: [S8] gop_thread+video_barrier\n"); IODelay(40000);
 
     if (native_baldur_gop_display_start) {
         IOThread thr = IOCreateThread(gopDisplayStartThread, nullptr);
